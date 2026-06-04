@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/kojan1/tboard/internal/parser"
+	"github.com/kojan1/tboard/internal/planner"
 	"github.com/kojan1/tboard/internal/task"
 )
 
@@ -24,7 +25,7 @@ func (m Model) View() string {
 	if bodyH < 3 {
 		bodyH = 3
 	}
-	body := m.boardView(bodyH)
+	body := m.bodyView(bodyH)
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 }
 
@@ -40,6 +41,14 @@ func (m Model) headerView() string {
 	}
 	left := m.st.title.Render("tboard")
 	row := lipgloss.JoinHorizontal(lipgloss.Bottom, left, "  ", strings.Join(tabs, " "))
+	if m.showPlanner {
+		ind := " planner"
+		if m.focusPlanner {
+			row = lipgloss.JoinHorizontal(lipgloss.Bottom, row, "  ", m.st.activeTab.Render(ind))
+		} else {
+			row = lipgloss.JoinHorizontal(lipgloss.Bottom, row, "  ", m.st.tab.Render(ind))
+		}
+	}
 	return row + "\n"
 }
 
@@ -62,13 +71,29 @@ func (m Model) footerView() string {
 	return help
 }
 
-func (m Model) boardView(height int) string {
+func (m Model) bodyView(height int) string {
+	if !m.showPlanner || m.width < 60 {
+		return m.boardView(m.width, height)
+	}
+	pw := m.width / 3
+	if pw < 26 {
+		pw = 26
+	}
+	if pw > 44 {
+		pw = 44
+	}
+	board := m.boardView(m.width-pw, height)
+	panel := m.plannerView(pw, height)
+	return lipgloss.JoinHorizontal(lipgloss.Top, board, panel)
+}
+
+func (m Model) boardView(width, height int) string {
 	cols := m.active().Columns()
 	if len(cols) == 0 {
 		return m.st.dim.Render("(empty board — press n to add a card)")
 	}
 	n := len(cols)
-	perCol := m.width / n
+	perCol := width / n
 	inner := perCol - 4 // borders (2) + horizontal padding (2)
 	if inner < 14 {
 		inner = 14
@@ -99,7 +124,8 @@ func (m Model) columnView(ci int, col *parser.Column, inner, innerH int) string 
 		capacity = 1
 	}
 	start := 0
-	if ci == m.col && m.row >= capacity {
+	// Only follow the cursor when the board (not the planner) is focused.
+	if !m.focusPlanner && ci == m.col && m.row >= capacity {
 		start = m.row - capacity + 1
 	}
 	end := min(start+capacity, len(col.Cards))
@@ -107,7 +133,7 @@ func (m Model) columnView(ci int, col *parser.Column, inner, innerH int) string 
 	lines := make([]string, 0, capacity+1)
 	lines = append(lines, m.st.columnTitle.Render(title))
 	for i := start; i < end; i++ {
-		active := ci == m.col && i == m.row
+		active := !m.focusPlanner && ci == m.col && i == m.row
 		lines = append(lines, m.cardLine(col.Cards[i], inner, active))
 	}
 	if hidden := len(col.Cards) - end; hidden > 0 {
@@ -115,7 +141,7 @@ func (m Model) columnView(ci int, col *parser.Column, inner, innerH int) string 
 	}
 
 	style := m.st.column
-	if ci == m.col {
+	if !m.focusPlanner && ci == m.col {
 		style = m.st.activeCol
 	}
 	return style.Width(inner).Height(innerH).Render(strings.Join(lines, "\n"))
@@ -162,11 +188,64 @@ func (m Model) cardLine(c *task.Task, width int, active bool) string {
 	}
 }
 
-func padRight(s string, w int) string {
-	if gap := w - lipgloss.Width(s); gap > 0 {
-		return s + strings.Repeat(" ", gap)
+func (m Model) plannerView(width, height int) string {
+	g := m.plannerGroups()
+	inner := width - 4
+	if inner < 12 {
+		inner = 12
 	}
-	return s
+	innerH := height - 2
+	if innerH < 2 {
+		innerH = 2
+	}
+
+	lines := []string{m.st.columnTitle.Render(truncate("Planner", inner))}
+	idx := 0
+	section := func(name string, entries []planner.Entry) {
+		lines = append(lines, m.st.section.Render(truncate(fmt.Sprintf("%s (%d)", name, len(entries)), inner)))
+		if len(entries) == 0 {
+			lines = append(lines, m.st.dim.Render("  —"))
+		}
+		for _, e := range entries {
+			active := m.focusPlanner && idx == m.planRow
+			lines = append(lines, m.plannerLine(e, inner, active))
+			idx++
+		}
+	}
+	section("Today", g.Today)
+	section("Tomorrow", g.Tomorrow)
+
+	style := m.st.column
+	if m.focusPlanner {
+		style = m.st.activeCol
+	}
+	return style.Width(inner).Height(innerH).Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) plannerLine(e planner.Entry, width int, active bool) string {
+	desc := e.Task.Description
+	if desc == "" {
+		desc = "(empty)"
+	}
+	if e.Overdue {
+		desc = "! " + desc
+	}
+	suffix := m.st.dim.Render(" ·" + e.BoardName)
+	if p := e.Task.Priority.Emoji(); p != "" {
+		suffix = " " + p + suffix
+	}
+
+	content := truncate("[ ] "+desc, width-lipgloss.Width(suffix)) + suffix
+	content = padRight(content, width)
+
+	switch {
+	case active:
+		return m.st.activeCard.Render(content)
+	case e.Overdue:
+		return m.st.overdue.Render(content)
+	default:
+		return m.st.card.Render(content)
+	}
 }
 
 func (m Model) helpView() string {
@@ -198,4 +277,11 @@ func truncate(s string, w int) string {
 		width += rw
 	}
 	return string(out) + "…"
+}
+
+func padRight(s string, w int) string {
+	if gap := w - lipgloss.Width(s); gap > 0 {
+		return s + strings.Repeat(" ", gap)
+	}
+	return s
 }

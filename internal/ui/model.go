@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/kojan1/tboard/internal/board"
+	"github.com/kojan1/tboard/internal/planner"
 	"github.com/kojan1/tboard/internal/task"
 	"github.com/kojan1/tboard/internal/watch"
 )
@@ -36,14 +37,19 @@ const (
 )
 
 type pending struct {
-	kind     pendingKind
-	col, row int
+	kind            pendingKind
+	board, col, row int
 }
 
 // fileChangedMsg is emitted when a watched board changes on disk.
 type fileChangedMsg string
 
-// Model is the root Bubble Tea model for the board zone.
+// Options configures the initial UI state.
+type Options struct {
+	Planner bool // show the planner panel at startup
+}
+
+// Model is the root Bubble Tea model.
 type Model struct {
 	boards  []*board.Board
 	bi      int
@@ -51,6 +57,10 @@ type Model struct {
 	row     int
 	mode    mode
 	pending pending
+
+	showPlanner  bool
+	focusPlanner bool
+	planRow      int
 
 	width, height int
 	input         textinput.Model
@@ -64,17 +74,18 @@ type Model struct {
 }
 
 // New builds the root model over the given boards.
-func New(boards []*board.Board, w *watch.Watcher) Model {
+func New(boards []*board.Board, w *watch.Watcher, opts Options) Model {
 	in := textinput.New()
 	in.Prompt = "› "
 	in.CharLimit = 240
 	return Model{
-		boards:  boards,
-		input:   in,
-		help:    help.New(),
-		keys:    newKeyMap(),
-		st:      newStyles(),
-		watcher: w,
+		boards:      boards,
+		input:       in,
+		help:        help.New(),
+		keys:        newKeyMap(),
+		st:          newStyles(),
+		watcher:     w,
+		showPlanner: opts.Planner,
 	}
 }
 
@@ -123,6 +134,11 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.status, m.statusErr = "", false
 	k := m.keys
 
+	if msg.String() == "esc" && m.focusPlanner {
+		m.focusPlanner = false
+		return m, nil
+	}
+
 	if n, err := strconv.Atoi(msg.String()); err == nil && n >= 1 && n <= 9 {
 		if n-1 < len(m.boards) {
 			m.bi = n - 1
@@ -136,82 +152,129 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case key.Matches(msg, k.Help):
 		m.mode = modeHelp
+	case key.Matches(msg, k.TogglePlanner):
+		m.showPlanner = !m.showPlanner
+		if !m.showPlanner {
+			m.focusPlanner = false
+		}
+	case key.Matches(msg, k.FocusPlanner):
+		if m.showPlanner {
+			m.focusPlanner = !m.focusPlanner
+			m.clampPlanner()
+		}
 	case key.Matches(msg, k.NextBoard):
 		m.bi = (m.bi + 1) % len(m.boards)
 		m.col, m.row = 0, 0
 	case key.Matches(msg, k.Left):
-		m.col--
-		m.clamp()
+		if !m.focusPlanner {
+			m.col--
+			m.clamp()
+		}
 	case key.Matches(msg, k.Right):
-		m.col++
-		m.clamp()
+		if !m.focusPlanner {
+			m.col++
+			m.clamp()
+		}
 	case key.Matches(msg, k.Up):
-		m.row--
-		m.clamp()
+		if m.focusPlanner {
+			m.planRow--
+			m.clampPlanner()
+		} else {
+			m.row--
+			m.clamp()
+		}
 	case key.Matches(msg, k.Down):
-		m.row++
-		m.clamp()
+		if m.focusPlanner {
+			m.planRow++
+			m.clampPlanner()
+		} else {
+			m.row++
+			m.clamp()
+		}
 	case key.Matches(msg, k.Toggle):
-		if m.active().ToggleDone(m.col, m.row) {
-			m.save()
+		if bi, c, r, ok := m.target(); ok && m.boards[bi].ToggleDone(c, r) {
+			m.saveBoard(bi)
+			m.clampPlanner()
 		}
 	case key.Matches(msg, k.Priority):
-		if m.active().CyclePriority(m.col, m.row) {
-			m.save()
+		if bi, c, r, ok := m.target(); ok && m.boards[bi].CyclePriority(c, r) {
+			m.saveBoard(bi)
 		}
 	case key.Matches(msg, k.Today):
-		d := task.Today()
-		if m.active().SetScheduled(m.col, m.row, &d) {
-			m.save()
+		if bi, c, r, ok := m.target(); ok {
+			d := task.Today()
+			if m.boards[bi].SetScheduled(c, r, &d) {
+				m.saveBoard(bi)
+				m.clampPlanner()
+			}
 		}
 	case key.Matches(msg, k.Tomorrow):
-		d := task.Today().AddDays(1)
-		if m.active().SetScheduled(m.col, m.row, &d) {
-			m.save()
+		if bi, c, r, ok := m.target(); ok {
+			d := task.Today().AddDays(1)
+			if m.boards[bi].SetScheduled(c, r, &d) {
+				m.saveBoard(bi)
+				m.clampPlanner()
+			}
 		}
 	case key.Matches(msg, k.Edit):
-		if c := m.currentCard(); c != nil {
-			m.beginInput(pendEditText, "edit", c.Description)
+		if bi, c, r, ok := m.target(); ok {
+			card := m.boards[bi].Columns()[c].Cards[r]
+			m.beginInput(pendEditText, "edit", card.Description, bi, c, r)
 		}
 	case key.Matches(msg, k.New):
-		m.beginInput(pendNewCard, "new card", "")
+		if !m.focusPlanner {
+			m.beginInput(pendNewCard, "new card", "", m.bi, m.col, m.row)
+		}
 	case key.Matches(msg, k.Schedule):
-		m.beginInput(pendSchedule, "schedule (YYYY-MM-DD, today, +3, blank=clear)", "")
+		if bi, c, r, ok := m.target(); ok {
+			m.beginInput(pendSchedule, "schedule (YYYY-MM-DD, today, +3, blank=clear)", "", bi, c, r)
+		}
 	case key.Matches(msg, k.Assignee):
-		m.beginInput(pendAssignee, "assignee", "")
+		if bi, c, r, ok := m.target(); ok {
+			m.beginInput(pendAssignee, "assignee", "", bi, c, r)
+		}
 	case key.Matches(msg, k.Delete):
-		if m.currentCard() != nil {
+		if !m.focusPlanner && m.currentCard() != nil {
 			m.mode = modeConfirmDelete
 		}
 	case key.Matches(msg, k.Archive):
-		if m.active().Archive(m.col, m.row) {
+		if !m.focusPlanner && m.active().Archive(m.col, m.row) {
 			m.save()
 			m.clamp()
 		}
 	case key.Matches(msg, k.MoveLeft):
-		if c, r, ok := m.active().MoveToColumn(m.col, m.row, m.col-1); ok {
-			m.col, m.row = c, r
-			m.save()
+		if !m.focusPlanner {
+			if c, r, ok := m.active().MoveToColumn(m.col, m.row, m.col-1); ok {
+				m.col, m.row = c, r
+				m.save()
+			}
 		}
 	case key.Matches(msg, k.MoveRight):
-		if c, r, ok := m.active().MoveToColumn(m.col, m.row, m.col+1); ok {
-			m.col, m.row = c, r
-			m.save()
+		if !m.focusPlanner {
+			if c, r, ok := m.active().MoveToColumn(m.col, m.row, m.col+1); ok {
+				m.col, m.row = c, r
+				m.save()
+			}
 		}
 	case key.Matches(msg, k.MoveUp):
-		if r, ok := m.active().MoveWithin(m.col, m.row, -1); ok {
-			m.row = r
-			m.save()
+		if !m.focusPlanner {
+			if r, ok := m.active().MoveWithin(m.col, m.row, -1); ok {
+				m.row = r
+				m.save()
+			}
 		}
 	case key.Matches(msg, k.MoveDown):
-		if r, ok := m.active().MoveWithin(m.col, m.row, 1); ok {
-			m.row = r
-			m.save()
+		if !m.focusPlanner {
+			if r, ok := m.active().MoveWithin(m.col, m.row, 1); ok {
+				m.row = r
+				m.save()
+			}
 		}
 	case key.Matches(msg, k.Undo):
 		if m.active().Undo() {
 			m.save()
 			m.clamp()
+			m.clampPlanner()
 			m.status = "undo"
 		}
 	case key.Matches(msg, k.Refresh):
@@ -247,9 +310,32 @@ func (m Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) beginInput(kind pendingKind, prompt, value string) {
+// target returns the board/column/row the next action should apply to, based on
+// whether the planner is focused.
+func (m *Model) target() (bIdx, col, row int, ok bool) {
+	if m.focusPlanner {
+		if e, found := m.plannerGroups().At(m.planRow); found {
+			return e.BoardIdx, e.Col, e.Row, true
+		}
+		return 0, 0, 0, false
+	}
+	cols := m.active().Columns()
+	if m.col < 0 || m.col >= len(cols) {
+		return 0, 0, 0, false
+	}
+	if m.row < 0 || m.row >= len(cols[m.col].Cards) {
+		return 0, 0, 0, false
+	}
+	return m.bi, m.col, m.row, true
+}
+
+func (m *Model) plannerGroups() planner.Groups {
+	return planner.Build(m.boards, task.Today())
+}
+
+func (m *Model) beginInput(kind pendingKind, prompt, value string, bIdx, col, row int) {
 	m.mode = modeInput
-	m.pending = pending{kind: kind, col: m.col, row: m.row}
+	m.pending = pending{kind: kind, board: bIdx, col: col, row: row}
 	m.input.Placeholder = prompt
 	m.input.SetValue(value)
 	m.input.CursorEnd()
@@ -264,19 +350,23 @@ func (m *Model) endInput() {
 
 func (m *Model) applyInput() {
 	val := strings.TrimSpace(m.input.Value())
-	b := m.active()
-	switch m.pending.kind {
+	p := m.pending
+	if p.board < 0 || p.board >= len(m.boards) {
+		return
+	}
+	b := m.boards[p.board]
+	switch p.kind {
 	case pendEditText:
-		if val != "" && b.SetDescription(m.pending.col, m.pending.row, val) {
-			m.save()
+		if val != "" && b.SetDescription(p.col, p.row, val) {
+			m.saveBoard(p.board)
 		}
 	case pendNewCard:
 		if val == "" {
 			return
 		}
-		if idx := b.NewCard(m.pending.col, val); idx >= 0 {
-			m.col, m.row = m.pending.col, idx
-			m.save()
+		if idx := b.NewCard(p.col, val); idx >= 0 {
+			m.col, m.row = p.col, idx
+			m.saveBoard(p.board)
 		}
 	case pendSchedule:
 		d, clear, err := parseDateInput(val)
@@ -288,12 +378,13 @@ func (m *Model) applyInput() {
 		if !clear {
 			dp = &d
 		}
-		if b.SetScheduled(m.pending.col, m.pending.row, dp) {
-			m.save()
+		if b.SetScheduled(p.col, p.row, dp) {
+			m.saveBoard(p.board)
+			m.clampPlanner()
 		}
 	case pendAssignee:
-		if b.SetAssignee(m.pending.col, m.pending.row, val) {
-			m.save()
+		if b.SetAssignee(p.col, p.row, val) {
+			m.saveBoard(p.board)
 		}
 	}
 }
@@ -319,8 +410,13 @@ func parseDateInput(s string) (task.Date, bool, error) {
 	}
 }
 
-func (m *Model) save() {
-	if err := m.active().Save(); err != nil {
+func (m *Model) save() { m.saveBoard(m.bi) }
+
+func (m *Model) saveBoard(idx int) {
+	if idx < 0 || idx >= len(m.boards) {
+		return
+	}
+	if err := m.boards[idx].Save(); err != nil {
 		m.status, m.statusErr = "save failed: "+err.Error(), true
 	}
 }
@@ -334,6 +430,7 @@ func (m *Model) refreshAll() {
 		b.Reload(string(data))
 	}
 	m.clamp()
+	m.clampPlanner()
 }
 
 func (m *Model) handleFileChange(path string) {
@@ -350,6 +447,7 @@ func (m *Model) handleFileChange(path string) {
 		}
 		b.Reload(string(data))
 		m.clamp()
+		m.clampPlanner()
 		m.status = "reloaded " + b.Name
 		return
 	}
@@ -395,5 +493,17 @@ func (m *Model) clamp() {
 		m.row = 0
 	case m.row >= n:
 		m.row = n - 1
+	}
+}
+
+func (m *Model) clampPlanner() {
+	n := m.plannerGroups().Len()
+	switch {
+	case n == 0:
+		m.planRow = 0
+	case m.planRow < 0:
+		m.planRow = 0
+	case m.planRow >= n:
+		m.planRow = n - 1
 	}
 }

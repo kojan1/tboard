@@ -21,6 +21,10 @@ Working board zone. Phases 0–2 are done and tested:
   tabs, task actions (toggle/edit/new/schedule/priority/assignee/delete/archive),
   move cards within and across columns, undo, atomic save-to-markdown, and
   fsnotify live reload when files change on disk.
+- **Planner panel** — a toggleable, focusable side panel aggregating Today,
+  Tomorrow, and overdue tasks across all boards (by scheduled ⏳, falling back to
+  due 📅). Acting on a planner entry (toggle/schedule/priority/edit/assignee)
+  mutates and saves the underlying board.
 
 ## Roadmap
 
@@ -29,7 +33,7 @@ Working board zone. Phases 0–2 are done and tested:
 | 0 ✅ | Scaffold, deps, config, CLI smoke |
 | 1 ✅ | Task model + lossless markdown round-trip (tested) |
 | 2 ✅ | Board zone — columns, vim navigation, task actions, undo, file-watch |
-| 3 | Planner — Today/Tomorrow across boards |
+| 3 ✅ | Planner — Today/Tomorrow/overdue across boards |
 | 4 | Agenda — 24h timeline + time-block scheduling |
 | 5 | Agents — live `~/.claude` session monitor |
 | 6 | Calendar — Google / Microsoft 365 read overlay |
@@ -45,7 +49,12 @@ Working board zone. Phases 0–2 are done and tested:
 | `a` | set assignee | `d` | delete (confirm) |
 | `H` / `L` | move card ← / → column | `X` | archive |
 | `J` / `K` | move card down / up | `u` · `Ctrl-Z` | undo |
+| `F1` | toggle planner panel | `v` | focus / unfocus planner |
 | `r` | refresh from disk | `?` | help · `q` quit |
+
+When the planner is focused (`v`), `j/k` move within it and task actions
+(`Enter`, `t`/`m`/`s`, `p`, `e`, `a`) apply to the highlighted entry's board;
+`Esc` returns focus to the board.
 
 ## Markdown format
 

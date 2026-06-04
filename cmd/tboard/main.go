@@ -64,7 +64,8 @@ func run(cfg config.Config) error {
 		defer w.Close()
 	}
 
-	p := tea.NewProgram(ui.New(boards, w), tea.WithAltScreen())
+	opts := ui.Options{Planner: bool(cfg.Zones.Planner)}
+	p := tea.NewProgram(ui.New(boards, w, opts), tea.WithAltScreen())
 	_, err = p.Run()
 	return err
 }
