@@ -207,6 +207,51 @@ func (b *Board) MoveWithin(col, idx, delta int) (int, bool) {
 	return to, true
 }
 
+const minutesPerDay = 24 * 60
+
+// SetBlock sets (or clears, when blk is nil) a card's ⌚ time block.
+func (b *Board) SetBlock(col, idx int, blk *task.TimeBlock) bool {
+	c := b.card(col, idx)
+	if c == nil {
+		return false
+	}
+	b.snapshot()
+	c.Block = blk
+	return true
+}
+
+// NudgeBlock shifts a card's whole time block by deltaMin, staying within the
+// day. No-op if the card has no block or the shift would run off either end.
+func (b *Board) NudgeBlock(col, idx, deltaMin int) bool {
+	c := b.card(col, idx)
+	if c == nil || c.Block == nil {
+		return false
+	}
+	start, end := c.Block.StartMin+deltaMin, c.Block.EndMin+deltaMin
+	if start < 0 || end > minutesPerDay {
+		return false
+	}
+	b.snapshot()
+	c.Block.StartMin, c.Block.EndMin = start, end
+	return true
+}
+
+// ResizeBlock changes a card's block end by deltaMin, keeping at least 15
+// minutes and staying within the day.
+func (b *Board) ResizeBlock(col, idx, deltaMin int) bool {
+	c := b.card(col, idx)
+	if c == nil || c.Block == nil {
+		return false
+	}
+	end := c.Block.EndMin + deltaMin
+	if end-c.Block.StartMin < 15 || end > minutesPerDay {
+		return false
+	}
+	b.snapshot()
+	c.Block.EndMin = end
+	return true
+}
+
 var assigneeToken = regexp.MustCompile(`\s*@[^\s@]+`)
 
 // SetAssignee replaces any @mentions in a card with the given name (or clears

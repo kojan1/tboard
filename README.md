@@ -25,6 +25,10 @@ Working board zone. Phases 0–2 are done and tested:
   Tomorrow, and overdue tasks across all boards (by scheduled ⏳, falling back to
   due 📅). Acting on a planner entry (toggle/schedule/priority/edit/assignee)
   mutates and saves the underlying board.
+- **Agenda timeline** — a full-screen 24h timeline (`F2`) placing scheduled,
+  time-blocked (⌚) tasks across all boards on a day, with day navigation, an
+  "arm" mode to nudge (±15m) and resize blocks, time-block editing, and an
+  Unscheduled list for that day's dateless tasks.
 
 ## Roadmap
 
@@ -34,7 +38,7 @@ Working board zone. Phases 0–2 are done and tested:
 | 1 ✅ | Task model + lossless markdown round-trip (tested) |
 | 2 ✅ | Board zone — columns, vim navigation, task actions, undo, file-watch |
 | 3 ✅ | Planner — Today/Tomorrow/overdue across boards |
-| 4 | Agenda — 24h timeline + time-block scheduling |
+| 4 ✅ | Agenda — 24h timeline + time-block scheduling |
 | 5 | Agents — live `~/.claude` session monitor |
 | 6 | Calendar — Google / Microsoft 365 read overlay |
 
@@ -55,6 +59,17 @@ Working board zone. Phases 0–2 are done and tested:
 When the planner is focused (`v`), `j/k` move within it and task actions
 (`Enter`, `t`/`m`/`s`, `p`, `e`, `a`) apply to the highlighted entry's board;
 `Esc` returns focus to the board.
+
+### Agenda (`F2`)
+
+| Key | Action | Key | Action |
+|-----|--------|-----|--------|
+| `[` / `]` | previous / next day | `\` | jump to today |
+| `j` / `k` | select event | `c` | arm move/resize |
+| `b` | edit time block | `Enter` | toggle done |
+| `j` / `k` *(armed)* | nudge block ±15m | `+` / `-` *(armed)* | resize ±15m |
+
+`Esc` (or `c` while armed) disarms; `Esc`/`F2` leaves the agenda.
 
 ## Markdown format
 

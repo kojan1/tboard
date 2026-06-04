@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/kojan1/tboard/internal/agenda"
 	"github.com/kojan1/tboard/internal/parser"
 	"github.com/kojan1/tboard/internal/planner"
 	"github.com/kojan1/tboard/internal/task"
@@ -25,7 +26,12 @@ func (m Model) View() string {
 	if bodyH < 3 {
 		bodyH = 3
 	}
-	body := m.bodyView(bodyH)
+	var body string
+	if m.zone == zoneAgenda {
+		body = m.agendaView(m.width, bodyH)
+	} else {
+		body = m.bodyView(bodyH)
+	}
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 }
 
@@ -41,13 +47,16 @@ func (m Model) headerView() string {
 	}
 	left := m.st.title.Render("tboard")
 	row := lipgloss.JoinHorizontal(lipgloss.Bottom, left, "  ", strings.Join(tabs, " "))
-	if m.showPlanner {
+	if m.showPlanner && m.zone == zoneBoard {
 		ind := " planner"
 		if m.focusPlanner {
 			row = lipgloss.JoinHorizontal(lipgloss.Bottom, row, "  ", m.st.activeTab.Render(ind))
 		} else {
 			row = lipgloss.JoinHorizontal(lipgloss.Bottom, row, "  ", m.st.tab.Render(ind))
 		}
+	}
+	if m.zone == zoneAgenda {
+		row = lipgloss.JoinHorizontal(lipgloss.Bottom, row, "  ", m.st.activeTab.Render(" agenda"))
 	}
 	return row + "\n"
 }
@@ -246,6 +255,133 @@ func (m Model) plannerLine(e planner.Entry, width int, active bool) string {
 	default:
 		return m.st.card.Render(content)
 	}
+}
+
+const agendaSlotMin = 15
+
+func (m Model) agendaView(width, height int) string {
+	day := m.agendaDay()
+	inner := width - 4
+	if inner < 24 {
+		inner = 24
+	}
+	innerH := height - 2
+	if innerH < 6 {
+		innerH = 6
+	}
+
+	titleText := "Agenda — " + day.Date.Format("Mon 2006-01-02")
+	if day.Date.Equal(task.Today()) {
+		titleText += " (today)"
+	}
+	hint := "[ prev  ] next  \\ today  j/k select  c arm  b block"
+	if m.armed {
+		hint = "ARMED — j/k move ±15  +/- resize  c/esc done"
+	}
+
+	lines := []string{
+		m.st.columnTitle.Render(truncate(titleText, inner)),
+		m.armedOrDim(truncate(hint, inner)),
+	}
+
+	untimedLines := 0
+	if len(day.Untimed) > 0 {
+		untimedLines = min(len(day.Untimed)+1, 5)
+	}
+	visible := innerH - len(lines) - untimedLines
+	if visible < 4 {
+		visible = 4
+	}
+	lines = append(lines, m.timelineRows(day, inner, visible)...)
+
+	if len(day.Untimed) > 0 {
+		lines = append(lines, m.st.section.Render(truncate(fmt.Sprintf("Unscheduled (%d)", len(day.Untimed)), inner)))
+		for i, e := range day.Untimed {
+			if i >= 4 {
+				break
+			}
+			lines = append(lines, m.st.card.Render(truncate("· "+e.Task.Description, inner)))
+		}
+	}
+
+	return m.st.column.Width(inner).Height(innerH).Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) timelineRows(day agenda.Day, inner, visible int) []string {
+	const total = 24 * 60 / agendaSlotMin
+	start := 8 * 60 / agendaSlotMin // default window opens at 08:00
+	if e, ok := m.agendaSelectedEntry(); ok {
+		s := e.Block.StartMin / agendaSlotMin
+		if s < start {
+			start = s
+		}
+		if s > start+visible-1 {
+			start = s - visible + 1
+		}
+	} else if len(day.Timed) > 0 {
+		start = day.Timed[0].Block.StartMin / agendaSlotMin
+	}
+	if start > total-visible {
+		start = total - visible
+	}
+	if start < 0 {
+		start = 0
+	}
+
+	rows := make([]string, 0, visible)
+	for r := 0; r < visible; r++ {
+		slot := start + r
+		minute := slot * agendaSlotMin
+		label := fmt.Sprintf("%02d:%02d", minute/60, minute%60)
+
+		cover, isStart := coveringEntry(day.Timed, slot)
+		bar, body := " ", ""
+		if cover != nil {
+			bar = "█"
+			if isStart {
+				body = " " + cover.Block.String() + " " + cover.Task.Description
+				if cover.BoardName != "" && len(m.boards) > 1 {
+					body += " ·" + cover.BoardName
+				}
+			}
+		}
+		line := padRight(truncate(label+" "+bar+body, inner), inner)
+
+		switch {
+		case cover != nil && cover.Task == m.agendaSel && m.armed:
+			rows = append(rows, m.st.armed.Render(line))
+		case cover != nil && cover.Task == m.agendaSel:
+			rows = append(rows, m.st.activeCard.Render(line))
+		case cover != nil && cover.Task.Done:
+			rows = append(rows, m.st.done.Render(line))
+		case cover != nil:
+			rows = append(rows, m.st.card.Render(line))
+		case minute%60 == 0:
+			rows = append(rows, m.st.dim.Render(line))
+		default:
+			rows = append(rows, m.st.dim.Render(padRight("     "+bar+body, inner)))
+		}
+	}
+	return rows
+}
+
+func coveringEntry(timed []agenda.Entry, slot int) (*agenda.Entry, bool) {
+	for i := range timed {
+		e := &timed[i]
+		s := e.Block.StartMin / agendaSlotMin
+		end := (e.Block.EndMin + agendaSlotMin - 1) / agendaSlotMin // ceil
+		if slot >= s && slot < end {
+			return e, slot == s
+		}
+	}
+	return nil, false
+}
+
+func (m Model) armedOrDim(s string) string {
+	if m.armed {
+		return m.st.overdue.Render(s)
+	}
+	return m.st.dim.Render(s)
 }
 
 func (m Model) helpView() string {

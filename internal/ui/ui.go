@@ -19,6 +19,7 @@ type styles struct {
 	done        lipgloss.Style
 	section     lipgloss.Style
 	overdue     lipgloss.Style
+	armed       lipgloss.Style
 	status      lipgloss.Style
 	errStatus   lipgloss.Style
 	modal       lipgloss.Style
@@ -45,6 +46,7 @@ func newStyles() styles {
 		done:        lipgloss.NewStyle().Foreground(subtle).Strikethrough(true),
 		section:     lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")),
 		overdue:     lipgloss.NewStyle().Foreground(red),
+		armed:       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("231")).Background(red),
 		status:      lipgloss.NewStyle().Foreground(subtle),
 		errStatus:   lipgloss.NewStyle().Foreground(red),
 		modal:       lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(1, 2),
@@ -56,6 +58,12 @@ type keyMap struct {
 	NextBoard             key.Binding
 	TogglePlanner         key.Binding
 	FocusPlanner          key.Binding
+	ToggleAgenda          key.Binding
+	PrevDay, NextDay      key.Binding
+	JumpToday             key.Binding
+	Arm                   key.Binding
+	Block                 key.Binding
+	Grow, Shrink          key.Binding
 	Toggle                key.Binding
 	Edit                  key.Binding
 	New                   key.Binding
@@ -83,6 +91,14 @@ func newKeyMap() keyMap {
 		NextBoard:     key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next board")),
 		TogglePlanner: key.NewBinding(key.WithKeys("f1"), key.WithHelp("F1", "toggle planner")),
 		FocusPlanner:  key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "focus planner")),
+		ToggleAgenda:  key.NewBinding(key.WithKeys("f2"), key.WithHelp("F2", "agenda")),
+		PrevDay:       key.NewBinding(key.WithKeys("["), key.WithHelp("[", "prev day")),
+		NextDay:       key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "next day")),
+		JumpToday:     key.NewBinding(key.WithKeys("\\"), key.WithHelp("\\", "today")),
+		Arm:           key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "arm move/resize")),
+		Block:         key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "time block")),
+		Grow:          key.NewBinding(key.WithKeys("+", "="), key.WithHelp("+", "grow block")),
+		Shrink:        key.NewBinding(key.WithKeys("-", "_"), key.WithHelp("-", "shrink block")),
 		Toggle:        key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "toggle done")),
 		Edit:          key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "edit")),
 		New:           key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "new card")),
@@ -111,9 +127,11 @@ func (k keyMap) ShortHelp() []key.Binding {
 func (k keyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Left, k.Right, k.Up, k.Down, k.NextBoard},
-		{k.TogglePlanner, k.FocusPlanner, k.Toggle, k.New, k.Edit},
-		{k.Delete, k.Archive, k.Schedule, k.Today, k.Tomorrow},
-		{k.Priority, k.Assignee, k.MoveLeft, k.MoveRight, k.MoveUp},
-		{k.MoveDown, k.Undo, k.Refresh, k.Help, k.Quit},
+		{k.TogglePlanner, k.FocusPlanner, k.ToggleAgenda, k.Toggle, k.New},
+		{k.Edit, k.Delete, k.Archive, k.Schedule, k.Today},
+		{k.Tomorrow, k.Priority, k.Assignee, k.MoveLeft, k.MoveRight},
+		{k.MoveUp, k.MoveDown, k.Undo, k.Refresh, k.Help},
+		{k.PrevDay, k.NextDay, k.JumpToday, k.Arm, k.Block},
+		{k.Grow, k.Shrink, k.Quit},
 	}
 }

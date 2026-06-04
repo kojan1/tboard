@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/kojan1/tboard/internal/agenda"
 	"github.com/kojan1/tboard/internal/board"
 	"github.com/kojan1/tboard/internal/planner"
 	"github.com/kojan1/tboard/internal/task"
@@ -26,6 +27,13 @@ const (
 	modeHelp
 )
 
+type zone int
+
+const (
+	zoneBoard zone = iota
+	zoneAgenda
+)
+
 type pendingKind int
 
 const (
@@ -34,6 +42,7 @@ const (
 	pendNewCard
 	pendSchedule
 	pendAssignee
+	pendBlock
 )
 
 type pending struct {
@@ -62,6 +71,11 @@ type Model struct {
 	focusPlanner bool
 	planRow      int
 
+	zone       zone
+	agendaDate task.Date
+	agendaSel  *task.Task
+	armed      bool
+
 	width, height int
 	input         textinput.Model
 	help          help.Model
@@ -86,6 +100,7 @@ func New(boards []*board.Board, w *watch.Watcher, opts Options) Model {
 		st:          newStyles(),
 		watcher:     w,
 		showPlanner: opts.Planner,
+		agendaDate:  task.Today(),
 	}
 }
 
@@ -124,6 +139,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.mode = modeNormal
 			return m, nil
 		default:
+			if m.zone == zoneAgenda {
+				return m.updateAgenda(msg)
+			}
 			return m.updateNormal(msg)
 		}
 	}
@@ -162,6 +180,9 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focusPlanner = !m.focusPlanner
 			m.clampPlanner()
 		}
+	case key.Matches(msg, k.ToggleAgenda):
+		m.zone = zoneAgenda
+		m.agendaSelectFirst()
 	case key.Matches(msg, k.NextBoard):
 		m.bi = (m.bi + 1) % len(m.boards)
 		m.col, m.row = 0, 0
@@ -310,6 +331,128 @@ func (m Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) updateAgenda(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m.status, m.statusErr = "", false
+	k := m.keys
+	switch {
+	case key.Matches(msg, k.Quit):
+		return m, tea.Quit
+	case key.Matches(msg, k.Help):
+		m.mode = modeHelp
+	case msg.String() == "esc" || key.Matches(msg, k.ToggleAgenda):
+		if m.armed {
+			m.armed = false
+		} else {
+			m.zone = zoneBoard
+		}
+	case key.Matches(msg, k.PrevDay):
+		if !m.armed {
+			m.agendaDate = m.agendaDate.AddDays(-1)
+			m.agendaSelectFirst()
+		}
+	case key.Matches(msg, k.NextDay):
+		if !m.armed {
+			m.agendaDate = m.agendaDate.AddDays(1)
+			m.agendaSelectFirst()
+		}
+	case key.Matches(msg, k.JumpToday):
+		if !m.armed {
+			m.agendaDate = task.Today()
+			m.agendaSelectFirst()
+		}
+	case key.Matches(msg, k.Up):
+		if m.armed {
+			m.nudgeSelected(-15)
+		} else {
+			m.agendaMove(-1)
+		}
+	case key.Matches(msg, k.Down):
+		if m.armed {
+			m.nudgeSelected(15)
+		} else {
+			m.agendaMove(1)
+		}
+	case key.Matches(msg, k.Grow):
+		if m.armed {
+			m.resizeSelected(15)
+		}
+	case key.Matches(msg, k.Shrink):
+		if m.armed {
+			m.resizeSelected(-15)
+		}
+	case key.Matches(msg, k.Arm):
+		if _, ok := m.agendaSelectedEntry(); ok {
+			m.armed = !m.armed
+		}
+	case key.Matches(msg, k.Toggle):
+		if e, ok := m.agendaSelectedEntry(); ok && m.boards[e.BoardIdx].ToggleDone(e.Col, e.Row) {
+			m.saveBoard(e.BoardIdx)
+		}
+	case key.Matches(msg, k.Block):
+		if e, ok := m.agendaSelectedEntry(); ok {
+			m.beginInput(pendBlock, "time block HH:MM-HH:MM (blank=clear)", e.Block.String(), e.BoardIdx, e.Col, e.Row)
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) agendaDay() agenda.Day { return agenda.Build(m.boards, m.agendaDate) }
+
+// agendaSelectedEntry returns the timed entry matching the selected task.
+func (m *Model) agendaSelectedEntry() (agenda.Entry, bool) {
+	for _, e := range m.agendaDay().Timed {
+		if e.Task == m.agendaSel {
+			return e, true
+		}
+	}
+	return agenda.Entry{}, false
+}
+
+func (m *Model) agendaSelectFirst() {
+	m.armed = false
+	timed := m.agendaDay().Timed
+	if len(timed) > 0 {
+		m.agendaSel = timed[0].Task
+	} else {
+		m.agendaSel = nil
+	}
+}
+
+func (m *Model) agendaMove(delta int) {
+	timed := m.agendaDay().Timed
+	if len(timed) == 0 {
+		m.agendaSel = nil
+		return
+	}
+	idx := 0
+	for i, e := range timed {
+		if e.Task == m.agendaSel {
+			idx = i
+			break
+		}
+	}
+	idx += delta
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(timed) {
+		idx = len(timed) - 1
+	}
+	m.agendaSel = timed[idx].Task
+}
+
+func (m *Model) nudgeSelected(delta int) {
+	if e, ok := m.agendaSelectedEntry(); ok && m.boards[e.BoardIdx].NudgeBlock(e.Col, e.Row, delta) {
+		m.saveBoard(e.BoardIdx)
+	}
+}
+
+func (m *Model) resizeSelected(delta int) {
+	if e, ok := m.agendaSelectedEntry(); ok && m.boards[e.BoardIdx].ResizeBlock(e.Col, e.Row, delta) {
+		m.saveBoard(e.BoardIdx)
+	}
+}
+
 // target returns the board/column/row the next action should apply to, based on
 // whether the planner is focused.
 func (m *Model) target() (bIdx, col, row int, ok bool) {
@@ -385,6 +528,23 @@ func (m *Model) applyInput() {
 	case pendAssignee:
 		if b.SetAssignee(p.col, p.row, val) {
 			m.saveBoard(p.board)
+		}
+	case pendBlock:
+		if val == "" {
+			if b.SetBlock(p.col, p.row, nil) {
+				m.saveBoard(p.board)
+				m.agendaSelectFirst()
+			}
+			return
+		}
+		blk, err := task.ParseTimeBlock(val)
+		if err != nil {
+			m.status, m.statusErr = "bad time block: "+val, true
+			return
+		}
+		if b.SetBlock(p.col, p.row, &blk) {
+			m.saveBoard(p.board)
+			m.agendaSel = b.Columns()[p.col].Cards[p.row]
 		}
 	}
 }

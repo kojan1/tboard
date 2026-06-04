@@ -132,3 +132,73 @@ func TestPlannerScheduleToTodayFromBoard(t *testing.T) {
 		t.Errorf("Today bucket = %d after scheduling someday, want 2", len(g.Today))
 	}
 }
+
+func agendaModel(t *testing.T) (Model, *board.Board) {
+	t.Helper()
+	today := task.Today().String()
+	src := "## To Do\n" +
+		"- [ ] deep work ⏳ " + today + " ⌚ 08:00-09:00\n" +
+		"- [ ] standup ⏳ " + today + " ⌚ 09:30-10:00\n" +
+		"- [ ] emails ⏳ " + today + "\n"
+	b := board.New("Work", parser.Parse(src))
+	m := New([]*board.Board{b}, nil, Options{})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 36})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyF2}) // enter agenda
+	m = next.(Model)
+	return m, b
+}
+
+func TestAgendaRendersTimeline(t *testing.T) {
+	m, _ := agendaModel(t)
+	if m.zone != zoneAgenda {
+		t.Fatal("F2 did not switch to the agenda zone")
+	}
+	out := m.View()
+	for _, want := range []string{"Agenda", "agenda", "08:00", "deep work", "standup", "Unscheduled", "emails"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("agenda frame missing %q", want)
+		}
+	}
+	t.Logf("\n%s", out)
+}
+
+func TestAgendaArmNudgeAndResize(t *testing.T) {
+	m, b := agendaModel(t)
+	// Selection defaults to the earliest timed entry (deep work, 08:00-09:00).
+	m = press(m, "c")
+	if !m.armed {
+		t.Fatal("c did not arm")
+	}
+	m = press(m, "j") // nudge +15 → 08:15-09:15
+	if got := b.Columns()[0].Cards[0].Block.String(); got != "08:15-09:15" {
+		t.Fatalf("after nudge, block = %s, want 08:15-09:15", got)
+	}
+	m = press(m, "+") // grow end +15 → 08:15-09:30
+	if got := b.Columns()[0].Cards[0].Block.String(); got != "08:15-09:30" {
+		t.Fatalf("after grow, block = %s, want 08:15-09:30", got)
+	}
+	m = press(m, "-") // shrink end -15 → 08:15-09:15
+	if got := b.Columns()[0].Cards[0].Block.String(); got != "08:15-09:15" {
+		t.Errorf("after shrink, block = %s, want 08:15-09:15", got)
+	}
+}
+
+func TestAgendaDayNavigation(t *testing.T) {
+	m, _ := agendaModel(t)
+	before := m.agendaDate.String()
+	m = press(m, "]")
+	if m.agendaDate.String() == before {
+		t.Fatal("] did not advance the day")
+	}
+	if g := m.agendaDay(); len(g.Timed) != 0 {
+		t.Errorf("next day should have no timed entries, got %d", len(g.Timed))
+	}
+	m = press(m, "[")
+	if m.agendaDate.String() != before {
+		t.Errorf("[ did not return to the original day")
+	}
+	if g := m.agendaDay(); len(g.Timed) != 2 {
+		t.Errorf("back on today, timed = %d, want 2", len(g.Timed))
+	}
+}
